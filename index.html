@@ -17,7 +17,10 @@ button{border:0;border-radius:10px;padding:12px 15px;font-size:15px;font-weight:
 button.secondary{background:#e8efeb;color:#163b2e}button:disabled{opacity:.45}
 .hidden{display:none!important}
 .camwrap{position:relative;border-radius:10px;overflow:hidden;background:#18231f}
-.camwrap video{width:100%;height:58vh;object-fit:cover;display:block}
+.camwrap video{width:100%;height:36vh;object-fit:cover;display:block}
+.camwrap.big video{height:58vh}
+.camBtn{position:absolute;z-index:4;bottom:8px;padding:5px 10px;font-size:12px;border-radius:8px;background:rgba(0,0,0,.62);color:#fff;border:1px solid rgba(255,255,255,.4);min-height:0}
+#camSize{left:8px}#skuRescan{right:8px}
 .guide{position:absolute;left:4%;right:4%;top:32%;height:34%;border:3px solid #ffd54a;border-radius:8px;box-shadow:0 0 0 999px rgba(0,0,0,.4);pointer-events:none}
 .guideTxt{position:absolute;left:0;right:0;top:calc(32% - 26px);text-align:center;color:#fff;font-size:12px;font-weight:700;pointer-events:none}
 .preview img{width:100%;border-radius:10px;border:1px solid #dce5df;display:block}
@@ -88,6 +91,8 @@ details.card summary{font-weight:700;cursor:pointer}
  <div id="camwrap" class="camwrap hidden">
   <video id="video" playsinline muted></video>
   <div id="skuChip">Barcode reader loading…</div>
+  <button id="camSize" class="camBtn" type="button">Bigger view</button>
+  <button id="skuRescan" class="camBtn hidden" type="button">Rescan barcode</button>
   <div class="guideTxt" id="guideTxt">Show the barcode first, then the batch block in this box</div>
   <div id="guide" class="guide"></div>
  </div>
@@ -116,6 +121,7 @@ details.card summary{font-weight:700;cursor:pointer}
  <label for="sku">SKU (from barcode)<span class="cb" id="cb_sku"></span></label>
  <input id="sku" placeholder="Read from barcode, or type it" disabled>
  <div class="hint" id="skuNote"></div>
+ <button id="skuRescanReview" class="secondary hidden" type="button" style="margin:4px 0 8px">Rescan barcode only (keeps batch result)</button>
  <label for="qty">Quantity (units) – required<span class="cb" id="cb_qty"></span></label>
  <input id="qty" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="Number of units" maxlength="5" disabled>
  <div class="grid">
@@ -186,7 +192,7 @@ details.card summary{font-weight:700;cursor:pointer}
  <p class="hint">Sliders move the yellow box live. Settings apply to the next scan even before saving.</p>
 </details>
 
-<footer>Khasa_Prototype v0.10 · OpenCV + PaddleOCR + Tesseract · multi-read validation · Verify every field before saving</footer>
+<footer>Khasa_Prototype v0.11 · OpenCV + PaddleOCR + Tesseract · multi-read validation · Verify every field before saving</footer>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
@@ -499,6 +505,7 @@ function pickCode(codes){
  const DEV_KEY='wbs_device_v1',DEVLABEL_KEY='wbs_devlabel_v1',OP_KEY='wbs_operators_v1',OPSEL_KEY='wbs_operator_v1',OPPEND_KEY='wbs_op_push_v1',SND_KEY='wbs_sound_v1';
  const BIN_REQUIRED=true;   // true = a bin must be open before products can be captured (stock count by bin)
  const BIN_PAT_KEY='wbs_binpat_v1',SESS_KEY='wbs_sessions_v1';
+ let skuCand={text:'',n:0,miss:0},rescanMode=false;
  let BIN=null,SESS=[],binCand=null,binSeen=0,binSuppressUntil=0,binCloseShown=false,binBusy=false,binWarned='',voidArm='';
  const QTY_MAX=99999,PRUNE_DAYS=7,SHEET_RAW_MAX=500,SYNC_EVERY_MS=60000,OPS_REFRESH_MS=600000;
 
@@ -628,6 +635,7 @@ function pickCode(codes){
   const idle=s==='idle',live=s==='live',cap=s==='captured';
   $('camwrap').classList.toggle('hidden',!live);
   $('previewBox').classList.toggle('hidden',!cap);
+  $('skuRescanReview').classList.toggle('hidden',!(cap&&(bcZX||bcNative)));
   $('startBtn').disabled=!idle;
   $('captureBtn').disabled=!live||gated();
   $('skipBtn').classList.toggle('hidden',!skipVisible());
@@ -1173,6 +1181,7 @@ function pickCode(codes){
  }
  function showChip(){
   const el=$('skuChip');if(!el)return;
+  $('skuRescan').classList.toggle('hidden',!(state==='live'&&live.sku&&!rescanMode&&!(BIN_REQUIRED&&!BIN)));
   if(BIN_REQUIRED&&!BIN&&state==='live'){
    if(binCand){el.className='ok';el.textContent='Bin '+binCand.text+' – check it in the Bin box, then tap Open bin'}
    else{el.className='';el.textContent=(bcZX||bcNative)?'Step 1: centre the BIN barcode (or tap Read printed text)':'Barcode reader loading… you can type the bin ID or tap Read printed text'}
@@ -1184,6 +1193,7 @@ function pickCode(codes){
    el.textContent=!BC.enabled?'Barcode reading is off':((bcZX||bcNative)?(SKU_FIRST?(skipSku?'Barcode skipped – type the SKU after capture':'Show the PRODUCT barcode to the camera'):'Barcode not seen yet – keep it in view'):(bcErr?'Barcode reader unavailable – type the SKU':'Barcode reader loading…'));
   }
  }
+ function knownSku(code){try{return Object.values(getTpls()).some(t=>t&&t.sku&&String(t.sku).trim()===code)}catch(e){return false}}
  function scheduleLive(){if(state==='live'&&!liveTimer)liveTimer=setTimeout(liveTick,BC.liveMs)}
  async function liveTick(){
   liveTimer=null;
@@ -1191,7 +1201,8 @@ function pickCode(codes){
   if(binBusy){scheduleLive();return}
   try{
    if((bcZX||bcNative)&&$('video').readyState>=2){
-    const c=frameCanvas(BC.maxW),codes=c?await detectCodes(c):[];
+    const lockedSkip=SKU_FIRST&&live.sku&&!(BIN_REQUIRED&&!BIN);          // a locked SKU is final: stop decoding (saves battery, cannot be overwritten by a partial read)
+    const c=lockedSkip?null:frameCanvas(BC.maxW),codes=c?await detectCodes(c):[];
     if(state!=='live')return;
     if(BIN_REQUIRED&&!BIN){
      // Step 1: find the bin label. Once one is locked it stays put until Open bin / Rescan, so it cannot flip while the phone moves.
@@ -1200,13 +1211,23 @@ function pickCode(codes){
      const prod=codes.filter(x=>!(BIN_REQUIRED&&binOk(normBin(x.text),binPattern())));   // a bin label is never taken as a product SKU
      const hit=pickCode(prod);
      if(hit){
-      const changed=hit.text!==live.sku;
-      live={sku:hit.text,fmt:hit.format,t:Date.now(),tpl:live.tpl};
-      if(changed){live.tpl=autoTemplate(hit.text);beep('lock')}
-      showChip();updateGate();
-     }else if(!SKU_FIRST&&live.sku&&Date.now()-live.t>BC.maxAgeMs){live={sku:'',fmt:'',t:0,tpl:''};showChip()}
+      // lock only when the same code is read on consecutive ticks (a code from a saved template needs 1 read, EAN-13/UPC-A 2, other symbologies 3)
+      if(skuCand.text===hit.text)skuCand.n++;else skuCand={text:hit.text,n:1,miss:0};
+      skuCand.miss=0;
+      const need=knownSku(hit.text)?1:(/^(EAN-13|UPC-A)$/.test(hit.format)?2:3);
+      if(skuCand.n>=need){
+       const changed=hit.text!==live.sku;
+       live={sku:hit.text,fmt:hit.format,t:Date.now(),tpl:live.tpl};
+       if(changed){if(!rescanMode)live.tpl=autoTemplate(hit.text);beep('lock')}
+       showChip();updateGate();
+       if(rescanMode){finishRescan(true);return}
+      }
+     }else{
+      if(skuCand.text&&++skuCand.miss>=3)skuCand={text:'',n:0,miss:0};
+      if(!SKU_FIRST&&live.sku&&Date.now()-live.t>BC.maxAgeMs){live={sku:'',fmt:'',t:0,tpl:''};showChip()}
+     }
      // Scanning the open bin's barcode again offers to close it (only before a product barcode is locked, and seen twice in a row)
-     if(BIN&&!live.sku&&!binCloseShown&&Date.now()>binSuppressUntil){
+     if(BIN&&!live.sku&&!rescanMode&&!binCloseShown&&Date.now()>binSuppressUntil){
       binSeen=codes.some(x=>normBin(x.text)===BIN.binId)?binSeen+1:0;
       if(binSeen>=2){binSeen=0;promptClose()}
      }
@@ -1221,7 +1242,8 @@ function pickCode(codes){
  async function resolveSku(fullC){
   skuInfo={code:'',fmt:'',src:''};
   let hit=null;
-  if(fullC&&(bcZX||bcNative)){try{hit=pickCode((await detectCodes(fullC)).filter(x=>!(BIN_REQUIRED&&binOk(normBin(x.text),binPattern()))))}catch(e){}}
+  const locked=SKU_FIRST&&live.sku;                                   // the locked barcode is kept; the still is only a fallback
+  if(!locked&&fullC&&(bcZX||bcNative)){try{hit=pickCode((await detectCodes(fullC)).filter(x=>!(BIN_REQUIRED&&binOk(normBin(x.text),binPattern()))))}catch(e){}}
   if(hit)skuInfo={code:hit.text,fmt:hit.format,src:'still'};
   else if(live.sku&&(SKU_FIRST||Date.now()-live.t<=BC.maxAgeMs))skuInfo={code:live.sku,fmt:live.fmt,src:'live'};
   $('sku').value=skuInfo.code;
@@ -1359,7 +1381,7 @@ function pickCode(codes){
    try{await stream.getVideoTracks()[0].applyConstraints({advanced:[{focusMode:'continuous'}]})}catch{}
    $('video').srcObject=stream;
    await $('video').play();
-   live={sku:'',fmt:'',t:0,tpl:''};skipSku=false;binSeen=0;
+   live={sku:'',fmt:'',t:0,tpl:''};skipSku=false;binSeen=0;newSkuCand();rescanMode=false;
    setState('live');renderBin();scheduleLive();
    $('cameraStatus').textContent=(BIN_REQUIRED&&!BIN)?'Step 1: centre the BIN barcode so it locks, check the Bin box above, then tap Open bin.':SKU_FIRST?'Step 1: show the barcode (it locks by itself). Step 2: put the batch block in the yellow box and tap Capture.':'Batch / Mfg block inside the yellow box, barcode in view, hold still, tap Capture.';
   }catch(e){
@@ -1372,6 +1394,7 @@ function pickCode(codes){
   audioUnlock();resetCapture();startCamera();
  };
  $('captureBtn').onclick=async()=>{
+  if(rescanMode)return;
   beep('capture');
   const v=$('video');
   if(state!=='live'||v.readyState<2)return;
@@ -1390,8 +1413,39 @@ function pickCode(codes){
   resetPre();
   await runOCR(c,pre);
  };
- $('skipBtn').onclick=()=>{skipSku=true;showChip();updateGate()};
- $('cancelBtn').onclick=()=>{stopStream();setState('idle');resetCapture();if(!BIN)clearBinCandidate();$('cameraStatus').textContent='Camera stopped. Nothing captured.'};
+ /* ---------- Fix a wrong barcode without redoing the batch capture ---------- */
+ function newSkuCand(){skuCand={text:'',n:0,miss:0}}
+ $('skuRescan').onclick=()=>{                       // while live: forget the locked barcode and look for another one
+  if(state!=='live')return;
+  live={sku:'',fmt:'',t:0,tpl:live.tpl};newSkuCand();skipSku=false;resetPre();showChip();updateGate();
+  setMessage('Barcode cleared. Show the correct barcode.');
+ };
+ async function rescanSkuOnly(){                    // from the review screen: re-read only the barcode; batch/MFG/EXP stay as they are
+  if(state!=='captured'||rescanMode)return;
+  try{
+   stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+   try{await stream.getVideoTracks()[0].applyConstraints({advanced:[{focusMode:'continuous'}]})}catch{}
+   $('video').srcObject=stream;await $('video').play();
+   rescanMode=true;live={sku:'',fmt:'',t:0,tpl:live.tpl};newSkuCand();skipSku=false;binSeen=0;
+   setState('live');updateGate();showChip();scheduleLive();
+   $('cameraStatus').textContent='Rescan: show the barcode. The batch result is kept. Tap Cancel to go back without changing the SKU.';
+  }catch(e){stopStream();rescanMode=false;setState('captured');setMessage('Cannot start camera: '+e.message,true)}
+ }
+ function finishRescan(changed){
+  const code=live.sku,fmt=live.fmt;
+  rescanMode=false;stopStream();setState('captured');
+  if(changed&&code){
+   skuInfo={code,fmt,src:'rescan'};$('sku').value=code;$('sku').classList.remove('f-chk','f-bad');
+   $('cb_sku').className='cb ok';$('cb_sku').textContent='barcode';
+   $('skuNote').textContent='Re-read from the '+fmt+' barcode. Batch, MFG and EXP were not touched.';
+   setMessage('SKU updated to '+code+'.');
+  }else setMessage('SKU left unchanged.');
+ }
+ $('skuRescanReview').onclick=rescanSkuOnly;
+ $('camSize').onclick=()=>{const w=$('camwrap'),big=w.classList.toggle('big');$('camSize').textContent=big?'Smaller view':'Bigger view';try{localStorage.setItem('wbs_camsize_v1',big?'big':'small')}catch(e){}};
+ try{if(localStorage.getItem('wbs_camsize_v1')==='big'){$('camwrap').classList.add('big');$('camSize').textContent='Smaller view'}}catch(e){}
+ $('skipBtn').onclick=()=>{if(rescanMode){finishRescan(false);return}skipSku=true;showChip();updateGate()};
+ $('cancelBtn').onclick=()=>{if(rescanMode){finishRescan(false);return}stopStream();setState('idle');resetCapture();if(!BIN)clearBinCandidate();$('cameraStatus').textContent='Camera stopped. Nothing captured.'};
  $('retakeBtn').onclick=()=>{resetCapture();startCamera()};
 
  let saving=false;
