@@ -186,7 +186,7 @@ details.card summary{font-weight:700;cursor:pointer}
  <p class="hint">Sliders move the yellow box live. Settings apply to the next scan even before saving.</p>
 </details>
 
-<footer>Khasa Prototype v0.9 · OpenCV + PaddleOCR + Tesseract · multi-read validation · Verify every field before saving</footer>
+<footer>Khasa_Prototype v0.9 · OpenCV + PaddleOCR + Tesseract · multi-read validation · Verify every field before saving</footer>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
@@ -373,8 +373,8 @@ function fuse(reads,ctx,now){
  }
  reads.forEach((r,i)=>{
   const p=extractFields(r.text,ctx,now,mfgOv),rw=r.weight||1,base=rw*clamp((r.conf||0)/100,.25,1),meta={engine:r.engine,variant:r.variant,idx:i};
-  if(p.batch){const wc=wordConf(r.words,p.batch.raw,(r.conf||0)*.85)/100;add('batch',p.batch.value,rw*clamp(wc,.25,1)*p.batch.validity,{...meta,...p.batch})}
-  if(p.mfg)add('mfg',p.mfg.value,base*(p.mfg.fixed?.8:1),{...meta,...p.mfg});
+  if(p.batch){const wc=wordConf(r.words,p.batch.raw,(r.conf||0)*.85)/100;add('batch',p.batch.value,rw*clamp(wc,.25,1)*p.batch.validity,{...meta,...p.batch,wc:Math.round(wc*100)})}
+  if(p.mfg)add('mfg',p.mfg.value,base*(p.mfg.fixed?.8:1),{...meta,...p.mfg,rc:r.conf||0});
   if(p.exp)add('exp',p.exp.value,base*(p.exp.fixed?.8:1),{...meta,...p.exp});
   if(p.months)add('months',String(p.months),base,meta);
  });
@@ -385,23 +385,41 @@ function fuse(reads,ctx,now){
   const top=list[0],total=list.reduce((s,e)=>s+e.w,0);
   res[k]={value:top.key,n:top.n,info:top.info,share:top.w/total,alts:list.slice(1,4).map(e=>({value:e.key,n:e.n})),engines:[...top.engines]};
  }
- const conf=(r,validity,pen,bonus)=>{
+ const conf=(r,validity,pen,bonus,cap)=>{
   if(!r)return 0;
   let c=100*(.4*r.share+.3*Math.min(1,r.n/2)+.3*validity)-pen+(bonus||0);
-  if(r.n<2)c=Math.min(c,74);          // a single read can never be "OK"
+  if(r.n<2)c=Math.min(c,cap||74);     // a single read is never "OK" - except a very strong Paddle read whose batch code and MFG date agree with each other (cap 84)
   return clamp(Math.round(c),0,99);
  };
  if(res.batch){
   const b=res.batch,i=b.info;
   b.fixes=i.fixes||[];b.shape=i.shape;
   b.cross=crossCheck(b.value,i.mask,res.mfg?res.mfg.info:null);
-  b.conf=conf(b,i.validity,10*b.fixes.length,b.cross==='match'?8:(b.cross==='mismatch'?-15:0));
+  const soloB=i.engine==='paddle'&&i.wc>=90&&i.validity>=1&&!b.fixes.length&&b.cross==='match';
+  b.solo=soloB;
+  b.conf=conf(b,i.validity,10*b.fixes.length,b.cross==='match'?8:(b.cross==='mismatch'?-15:0),soloB?84:74);
   if(b.fixes.length)b.conf=Math.min(b.conf,79);   // corrected characters are always flagged for a look
  }
- if(res.mfg)res.mfg.conf=conf(res.mfg,res.mfg.info.fixed?.8:1,res.mfg.info.fixed?8:0,0);
+ if(res.mfg){const mi=res.mfg.info,soloM=mi.engine==='paddle'&&mi.rc>=90&&!mi.fixed&&!!(res.batch&&res.batch.solo);res.mfg.conf=conf(res.mfg,mi.fixed?.8:1,mi.fixed?8:0,0,soloM?84:74)}
  if(res.exp)res.exp.conf=conf(res.exp,res.exp.info.fixed?.8:1,res.exp.info.fixed?8:0,0);
  if(res.months)res.months.conf=conf(res.months,1,0,0);
  return res;
+}
+// ---- Image sharpness / similarity (pure: work on RGBA arrays) ----
+function sharpScore(rgba,w,h){          // variance of the Laplacian on a gray copy: higher = sharper
+ if(!rgba||w<3||h<3)return 0;
+ const g=new Float32Array(w*h);
+ for(let i=0,j=0;j<g.length;i+=4,j++)g[j]=.299*rgba[i]+.587*rgba[i+1]+.114*rgba[i+2];
+ let sum=0,sum2=0,n=0;
+ for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+  const k=y*w+x,l=4*g[k]-g[k-1]-g[k+1]-g[k-w]-g[k+w];sum+=l;sum2+=l*l;n++;
+ }
+ const m=sum/n;return sum2/n-m*m;
+}
+function thumbDiff(a,b){                // mean absolute difference of two equal-size RGBA thumbnails (0..255)
+ if(!a||!b||a.length!==b.length)return 255;
+ let s=0,n=0;for(let i=0;i<a.length;i+=4){s+=Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2]);n+=3}
+ return n?s/n:255;
 }
 // ---- Bin IDs (pure) ----
 const DEFAULT_BIN_PATTERN='^[A-Z0-9]+(-[A-Z0-9]+){2,}$';   // 3 or more parts joined by hyphens, any length: LSA2-F-20-L3-03
@@ -627,7 +645,7 @@ function pickCode(codes){
   flags={};verified={};$('notes').textContent='';
  }
  function resetCapture(){
-  current=null;skuInfo={code:'',fmt:'',src:''};expiryAuto=false;
+  resetPre();current=null;skuInfo={code:'',fmt:'',src:''};expiryAuto=false;
   FIELDS.forEach(id=>$(id).value='');
   $('cb_sku').className='cb';$('cb_sku').textContent='';$('skuNote').textContent='';$('sku').classList.remove('f-chk','f-bad');$('qty').classList.remove('f-bad');
   $('preview').removeAttribute('src');
@@ -907,7 +925,7 @@ function pickCode(codes){
  }
 
  // Crop the yellow guide box out of the live video and enlarge it.
- function cropGuide(){
+ function cropGuide(target){
   const v=$('video'),vb=v.getBoundingClientRect(),gb=$('guide').getBoundingClientRect();
   const vw=v.videoWidth,vh=v.videoHeight;
   const s=Math.max(vb.width/vw,vb.height/vh);
@@ -915,12 +933,56 @@ function pickCode(codes){
   let sx=(gb.left-vb.left+ox)/s,sy=(gb.top-vb.top+oy)/s,sw=gb.width/s,sh=gb.height/s;
   sx=Math.max(0,sx);sy=Math.max(0,sy);
   sw=Math.min(sw,vw-sx);sh=Math.min(sh,vh-sy);
-  const k=Math.max(1,Math.min(3,1600/sw)),c=$('canvas');
+  const k=Math.max(1,Math.min(3,1600/sw)),c=target||$('canvas');
   c.width=Math.round(sw*k);c.height=Math.round(sh*k);
   const ctx=c.getContext('2d',{willReadFrequently:true});
   ctx.imageSmoothingQuality='high';
   ctx.drawImage(v,sx,sy,sw,sh,0,0,c.width,c.height);
   return c;
+ }
+
+ /* ---------- Sharpest frame + background pre-read (speed) ---------- */
+ const PREREAD=true;                 // read the label in the background while the phone is held steady, so Capture can answer at once
+ const PRE={r:null,th:null,at:0,busy:null,last:null,prev:null,cv:null};
+ function thumbOf(c){
+  const t=document.createElement('canvas');t.width=32;t.height=Math.max(8,Math.round(32*c.height/c.width));
+  const x=t.getContext('2d',{willReadFrequently:true});x.drawImage(c,0,0,t.width,t.height);
+  return x.getImageData(0,0,t.width,t.height).data;
+ }
+ function sharpOf(c){
+  const w=Math.min(400,c.width),h=Math.max(8,Math.round(w*c.height/c.width)),t=document.createElement('canvas');t.width=w;t.height=h;
+  const x=t.getContext('2d',{willReadFrequently:true});x.drawImage(c,0,0,w,h);
+  return sharpScore(x.getImageData(0,0,w,h).data,w,h);
+ }
+ // Grab a few crops ~70 ms apart and keep the sharpest one (hand shake / focus hunting make single frames vary a lot).
+ async function sharpestCrop(n){
+  let best=null,bs=-1;
+  const tmp=document.createElement('canvas');
+  for(let i=0;i<n;i++){
+   if($('video').readyState<2)break;
+   cropGuide(tmp);const sc=sharpOf(tmp);
+   if(sc>bs){bs=sc;best=copyCanvas(tmp)}
+   if(i<n-1)await sleep(70);
+  }
+  const c=$('canvas');
+  if(!best){return cropGuide()}
+  c.width=best.width;c.height=best.height;c.getContext('2d',{willReadFrequently:true}).drawImage(best,0,0);
+  return c;
+ }
+ function resetPre(){PRE.r=null;PRE.th=null;PRE.at=0;PRE.last=null;PRE.prev=null}
+ function maybePreread(){
+  if(!PREREAD||PRE.busy||!paddle||state!=='live'||binBusy||$('video').readyState<2)return;
+  const c=cropGuide(PRE.cv||(PRE.cv=document.createElement('canvas')));
+  const th=thumbOf(c),steady=PRE.prev&&thumbDiff(PRE.prev,th)<6;PRE.prev=th;
+  if(!steady)return;                                        // phone still moving
+  if(PRE.r&&PRE.th&&thumbDiff(PRE.th,th)<6){PRE.at=Date.now();return}   // still the same view: keep the finished read fresh
+  if(PRE.last&&thumbDiff(PRE.last,th)<5)return;             // this view was already read
+  PRE.last=th;const snap=copyCanvas(c);
+  PRE.busy=(async()=>{
+   try{const r=await paddleRead({canvas:snap});PRE.r={...r,engine:'paddle',variant:'live',weight:1.15};PRE.th=th;PRE.at=Date.now()}
+   catch(e){PRE.r=null}
+   finally{PRE.busy=null}
+  })();
  }
 
  /* ---------- OCR engines ---------- */
@@ -961,7 +1023,7 @@ function pickCode(codes){
   return{text:lines.map(l=>l.t).join('\n'),conf,words:lines};
  }
 
- async function runOCR(cropped){
+ async function runOCR(cropped,pre){
   const t0=performance.now();
   const ctx=activeCtx();
   try{
@@ -973,22 +1035,31 @@ function pickCode(codes){
     $('cameraStatus').textContent='Loading PaddleOCR…';
     await Promise.race([paddlePromise,sleep(8000)]);
    }
-   let variants;
-   try{variants=cvReady?cvVariants(cropped):basicVariants(cropped)}catch(e){variants=basicVariants(cropped)}
-   if(paddle)variants.unshift({name:'original',canvas:copyCanvas(cropped),mode:'color',engines:['paddle']});   // Paddle reads the natural-colour crop once
    const reads=[];
-   outer:
-   for(const v of variants){
-    const engs=(v.engines||['tesseract']).filter(e=>e!=='paddle'||paddle);
-    for(const eng of engs){
-     if(reads.length>=MAX_READS)break outer;
-     $('cameraStatus').textContent=`Reading… attempt ${reads.length+1} (${eng}, ${v.name})`;
+   const confident=()=>{const f=fuse(reads,ctx);return !!(f.batch&&f.mfg&&f.batch.conf>=80&&f.mfg.conf>=80)};
+   let done=false;
+   // 1) PaddleOCR on the natural-colour crop (or the background pre-read of this same view)
+   if(paddle){
+    if(pre){reads.push({...pre,variant:'live-pre'})}
+    else{
+     $('cameraStatus').textContent='Reading… (paddle)';await sleep(0);
+     try{const r=await paddleRead({canvas:cropped});reads.push({...r,engine:'paddle',variant:'original',weight:1.15})}catch(e){}
+    }
+    if(reads.length&&confident())done=true;      // clear read: batch code and MFG agree, no slower engine needed
+   }
+   // 2) otherwise add Tesseract reads of enhanced versions until two reads agree
+   if(!done){
+    let variants;
+    try{variants=cvReady?cvVariants(cropped):basicVariants(cropped)}catch(e){variants=basicVariants(cropped)}
+    outer:
+    for(const v of variants){
+     if(reads.length>=MAX_READS)break;
+     $('cameraStatus').textContent=`Reading… attempt ${reads.length+1} (tesseract, ${v.name})`;
      await sleep(0);
      let r;
-     try{r=eng==='paddle'?await paddleRead(v):await tessRead(v)}catch(e){continue}
-     reads.push({...r,engine:eng,variant:v.name,weight:eng==='paddle'?1.15:1});
-     const f=fuse(reads,ctx);
-     if(reads.length>=2&&f.batch&&f.mfg&&f.batch.conf>=80&&f.mfg.conf>=80)break outer;   // two reads agree
+     try{r=await tessRead(v)}catch(e){continue}
+     reads.push({...r,engine:'tesseract',variant:v.name,weight:1});
+     if(reads.length>=2&&confident())break outer;
     }
    }
    const f=fuse(reads,ctx);
@@ -1139,6 +1210,7 @@ function pickCode(codes){
       binSeen=codes.some(x=>normBin(x.text)===BIN.binId)?binSeen+1:0;
       if(binSeen>=2){binSeen=0;promptClose()}
      }
+     if(PREREAD&&!gated())maybePreread();
     }
    }
   }catch(e){}
@@ -1303,7 +1375,8 @@ function pickCode(codes){
   beep('capture');
   const v=$('video');
   if(state!=='live'||v.readyState<2)return;
-  const c=cropGuide();
+  const c=await sharpestCrop(4);
+  if(state!=='live')return;
   $('preview').src=c.toDataURL('image/jpeg',0.92);
   const full=frameCanvas(1920);
   if(liveTimer){clearTimeout(liveTimer);liveTimer=null}
@@ -1311,7 +1384,11 @@ function pickCode(codes){
   setState('captured');
   $('saveBtn').disabled=true;$('retakeBtn').disabled=true;
   await resolveSku(full);
-  await runOCR(c);
+  let pre=null;
+  if(PRE.busy)await Promise.race([PRE.busy,sleep(3000)]);
+  if(PRE.r&&Date.now()-PRE.at<10000&&thumbDiff(PRE.th,thumbOf(c))<6)pre=PRE.r;   // same view as the background read
+  resetPre();
+  await runOCR(c,pre);
  };
  $('skipBtn').onclick=()=>{skipSku=true;showChip();updateGate()};
  $('cancelBtn').onclick=()=>{stopStream();setState('idle');resetCapture();if(!BIN)clearBinCandidate();$('cameraStatus').textContent='Camera stopped. Nothing captured.'};
